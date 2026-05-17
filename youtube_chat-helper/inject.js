@@ -788,6 +788,69 @@ const UI = {
 
     // ドラッグ＆ドロップを設定
     this.setupButtonDragAndDrop(iframe);
+
+    // 送信ボタンクリック時にフォーカスを維持する設定
+    this.setupFocusKeeper(iframe);
+  },
+
+  setupFocusKeeper(iframe) {
+    if (!iframe.contentDocument) return;
+
+    const inputPanel = Utils.safeQuerySelector(iframe.contentDocument, "#input-panel");
+    if (!inputPanel) return;
+
+    if (inputPanel.dataset.focusKeeperAdded) return;
+    inputPanel.dataset.focusKeeperAdded = "true";
+
+    inputPanel.addEventListener("click", (e) => {
+      // e.composedPath() を使用して、Shadow DOM内の要素やクリック直後に削除された要素のパスを取得
+      const path = e.composedPath ? e.composedPath() : [];
+      let shouldRefocus = false;
+
+      for (const el of path) {
+        if (!el || !el.tagName) continue;
+        
+        const tagName = el.tagName.toLowerCase();
+        const id = el.id || '';
+        const ariaLabel = el.getAttribute ? el.getAttribute('aria-label') : '';
+
+        // 1. 送信ボタンの判定
+        if (id === 'send-button' || (ariaLabel && (ariaLabel.includes('送信') || ariaLabel.includes('Send')))) {
+          shouldRefocus = true;
+          break;
+        }
+
+        // 2. スタンプ（絵文字）の判定
+        if (tagName === 'yt-emoji-picker-category-renderer') {
+          shouldRefocus = true;
+          break;
+        }
+        
+        // 3. 当拡張機能が追加したテンプレートボタンの判定
+        if (el.classList && el.classList.contains('template-btn')) {
+          shouldRefocus = true;
+          break;
+        }
+      }
+
+      if (shouldRefocus) {
+        const inputField = Utils.safeQuerySelector(
+          iframe.contentDocument,
+          "yt-live-chat-text-input-field-renderer#input #input"
+        );
+        if (inputField) {
+          // 少し待ってからフォーカス（送信処理やスタンプ挿入が完了するのを待つ）
+          setTimeout(() => {
+            inputField.focus();
+          }, 100);
+          
+          // 念のため、さらに少し遅れてもう一度フォーカス
+          setTimeout(() => {
+            inputField.focus();
+          }, 300);
+        }
+      }
+    });
   },
 
   createTemplateButton(entry, index, channelName, iframe, isGlobal) {
