@@ -19,10 +19,14 @@ const defaultSettings = {
 
 // 設定をページに注入
 function injectSettings(settings) {
-    const script = document.createElement("script");
-    script.textContent = `window.__CHAT_HELPER_SETTINGS__ = ${JSON.stringify(settings)};`;
-    document.documentElement.appendChild(script);
-    script.remove();
+    let el = document.getElementById("chat-helper-settings-data");
+    if (!el) {
+        el = document.createElement("script");
+        el.id = "chat-helper-settings-data";
+        el.type = "application/json";
+        document.documentElement.appendChild(el);
+    }
+    el.textContent = JSON.stringify(settings);
 }
 
 // メインスクリプトを注入

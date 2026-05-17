@@ -139,6 +139,16 @@ const Settings = {
   },
 
   get() {
+    // 最初の読み込み時にDOMから取得
+    const settingsEl = document.getElementById("chat-helper-settings-data");
+    if (settingsEl) {
+      try {
+        window.__CHAT_HELPER_SETTINGS__ = JSON.parse(settingsEl.textContent);
+      } catch (e) {
+        console.error("設定のパースエラー:", e);
+      }
+    }
+
     // content.jsから注入された設定を優先
     if (window.__CHAT_HELPER_SETTINGS__) {
       return { ...this.defaults, ...window.__CHAT_HELPER_SETTINGS__ };
