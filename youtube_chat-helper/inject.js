@@ -398,12 +398,12 @@ const CCPPP = {
   observer: null,
 
   init(iframe) {
-    this.enabled = Settings.get().ccpppEnabled;
+    this.enabled = false; // Settings.get().ccpppEnabled; 機能オフの要望により無効化
     if (!this.enabled) return;
 
     // iframe.contentDocument が null の場合は初期化をスキップ
     if (!iframe.contentDocument) {
-      console.warn("CCPPP: iframe.contentDocument is null, skipping init");
+      // console.warn("CCPPP: iframe.contentDocument is null, skipping init");
       return;
     }
 
@@ -413,7 +413,7 @@ const CCPPP = {
 
   buildEmojiMap(iframe) {
     if (!iframe.contentDocument) {
-      console.warn("CCPPP: iframe.contentDocument is null, skipping buildEmojiMap");
+      // console.warn("CCPPP: iframe.contentDocument is null, skipping buildEmojiMap");
       return;
     }
 
@@ -433,7 +433,7 @@ const CCPPP = {
 
   observeInput(iframe) {
     if (!iframe.contentDocument) {
-      console.warn("CCPPP: iframe.contentDocument is null, skipping observeInput");
+      // console.warn("CCPPP: iframe.contentDocument is null, skipping observeInput");
       return;
     }
 
@@ -464,7 +464,7 @@ const CCPPP = {
     if (!this.enabled) return;
 
     if (!iframe.contentDocument) {
-      console.warn("CCPPP: iframe.contentDocument is null, skipping processInput");
+      // console.warn("CCPPP: iframe.contentDocument is null, skipping processInput");
       return;
     }
 
