@@ -1077,6 +1077,22 @@ const UI = {
     return layout;
   },
 
+  /**
+   * グループボタンに出す見本。表示領域を節約するため、グループ名の代わりに 1 件目のテンプレートで見せる。
+   * 別名があれば別名、無ければ中身から、最初のスタンプ、それも無ければ文字列の先頭を使う
+   * @returns {{image: {alt: string, src: string}} | {text: string}}
+   */
+  groupPreview(group) {
+    const first = group.members[0] || {};
+    const shorten = (text) => (text.length > 4 ? `${text.slice(0, 4)}…` : text);
+    // 別名は文字とスタンプの配列（古いデータは文字列）。テンプレートボタンと同じく別名を優先する
+    const toParts = (value) => (Array.isArray(value) ? value : typeof value === "string" ? [value] : []);
+    const parts = first.alias ? toParts(first.alias) : toParts(first.content);
+    const image = parts.find(p => p && typeof p === "object" && p.src);
+    if (image) return { image };
+    return { text: shorten(parts.filter(p => typeof p === "string").join("")) };
+  },
+
   createGroupButton(group, channelName, iframe, isGlobal) {
     const doc = iframe.contentDocument;
     const btn = doc.createElement("button");
@@ -1086,13 +1102,17 @@ const UI = {
     btn.setAttribute("aria-expanded", "false");
     btn.title = `${group.name}（${group.members.length} 件）`;
 
-    const label = doc.createElement("span");
-    label.className = "group-label";
-    label.textContent = group.name;
-    const count = doc.createElement("span");
-    count.className = "group-count";
-    count.textContent = String(group.members.length);
-    btn.append(label, count);
+    // グループ名と件数は title（ツールチップ）と aria-label にだけ持たせる
+    btn.setAttribute("aria-label", `グループ ${group.name}（${group.members.length} 件）`);
+    const preview = this.groupPreview(group);
+    if (preview.image) {
+      const img = doc.createElement("img");
+      img.src = preview.image.src;
+      img.alt = "";
+      btn.appendChild(img);
+    } else {
+      btn.appendChild(doc.createTextNode(preview.text));
+    }
 
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1121,11 +1141,6 @@ const UI = {
     popover.className = isGlobal ? "global" : "";
     popover.setAttribute("role", "group");
     popover.setAttribute("aria-label", group.name);
-
-    const title = doc.createElement("div");
-    title.className = "group-popover-title";
-    title.textContent = group.name;
-    popover.appendChild(title);
 
     const list = doc.createElement("div");
     list.className = "group-popover-list";
@@ -2164,18 +2179,15 @@ const UI = {
                 box-shadow: 3px 0 0 #ff9800;
             }
 
+            /* 色はテンプレートボタンと同じにし、開閉でも変えない（開閉は ▸/▾ だけで示す） */
             #chat-helper-buttons button.group-btn {
                 display: inline-flex;
                 align-items: center;
                 gap: 4px;
-                background-color: #fff;
-                color: #0073e6;
-                border: 1.5px solid #0073e6;
             }
 
             #chat-helper-buttons button.group-btn.global {
-                color: #9c27b0;
-                border-color: #9c27b0;
+                background-color: #9c27b0;
             }
 
             #chat-helper-buttons button.group-btn::before {
@@ -2185,23 +2197,6 @@ const UI = {
 
             #chat-helper-buttons button.group-btn[aria-expanded="true"]::before {
                 content: "▾";
-            }
-
-            #chat-helper-buttons button.group-btn[aria-expanded="true"] {
-                background-color: #0073e6;
-                color: #fff;
-            }
-
-            #chat-helper-buttons button.group-btn.global[aria-expanded="true"] {
-                background-color: #9c27b0;
-            }
-
-            #chat-helper-buttons .group-count {
-                font-size: 10px;
-                line-height: 1;
-                padding: 2px 5px;
-                border-radius: 8px;
-                background: rgba(0, 0, 0, 0.12);
             }
 
             #chat-helper-group-popover {
@@ -2218,12 +2213,6 @@ const UI = {
 
             #chat-helper-group-popover.global {
                 border-color: #9c27b0;
-            }
-
-            #chat-helper-group-popover .group-popover-title {
-                font-size: 11px;
-                color: #555;
-                margin: 0 2px 4px;
             }
 
             #chat-helper-group-popover .group-popover-list {

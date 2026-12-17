@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 # youtube_chat-helper
 
-YouTube ライブチャット（YouTube 本体と Holodex 埋め込み）の入力欄下に、テンプレート（テキスト＋スタンプ列）ボタンを並べる Chrome 拡張（MV3）。ビルド工程・依存パッケージの無い素の JS。GitHub で公開中のリポジトリなので、ここに書く内容も公開前提で書く。
+YouTube ライブチャット（本体と Holodex 埋め込み）の入力欄下に、テンプレート（テキスト＋スタンプ列）ボタンを並べる Chrome 拡張（MV3）。ビルド工程・依存の無い素の JS。GitHub で公開中なので、ここも公開前提で書く。
 
 ## Commands
 
@@ -18,7 +18,7 @@ node --test test/
 - テストは `inject.js` 末尾の `typeof window === "undefined"` ガードで公開したモジュールと `transfer.js` を `require` する。DOM 部分は実機で確かめる。
 - 実行: `chrome://extensions` → デベロッパーモード → 「パッケージ化されていない拡張機能を読み込む」で **`youtube_chat-helper/` サブフォルダ**を選ぶ。
 - 反映: `inject.js` はページ再読み込みだけで反映される。それ以外は拡張機能をリロードする。
-- 実機検証の手順は KB の `pattern-live-extension-feedback-loop`（拡張を入れられないブラウザでの流し込み方も）。
+- 実機検証の手順は KB の `pattern-live-extension-feedback-loop`。
 
 ## Architecture
 
@@ -36,7 +36,7 @@ node --test test/
 
 ## Conventions specific to this repo
 
-- 設定キーを足すときは **4 か所** を揃える: `content.js` と `popup.js` の `defaultSettings`（popup は load/save も）、`popup.html` の入力要素、`inject.js` の `Settings.defaults`。
+- 設定キーは **4 か所** を揃える: `content.js` と `popup.js` の `defaultSettings`（popup は load/save も）、`popup.html` の入力要素、`inject.js` の `Settings.defaults`。
 - ページへ値を渡すのにインライン `<script>` を使わない（YouTube の CSP で弾かれる。JSON データブロックはその回避策）。
 
 ## Gotchas
@@ -44,5 +44,6 @@ node --test test/
 - **CCPPP（`:name:` 入力の変換）は `CCPPP.init` で `this.enabled = false` に固定されている。** popup のトグルは効かない。要望による無効化なので戻さない。
 - スタンプ周り（詳細は KB の `pitfall-youtube-chat-inserttext-per-part-reverses-order-and-emojiregex-lastindex`）: `insertText` を部品ごとに呼ぶと非フォーカス時に逆順になる。`emojiManager.emojiRegex` に `.test()` しない。メンバー限定（`isLocked: true`）は文字列のまま残るので入れずに通知する。
 - 埋め込みチャット iframe の URL は `live_chat?continuation=…` で `v=` もヘッダーのチャンネル名も無い。iframe 内の `Utils.getChannelInfo()` は、同一オリジンの親の `ytd-channel-name`（視聴ページ側の経路と同じキーになるので最優先）→ ピッカーの `CATEGORY_TYPE_CUSTOM` カテゴリ名 → `Video_<id>` の順で引く。
-- バージョン表記が不一致（manifest `3.0`、ログ `v2.7`、popup `2.4`）。manifest を正とする。
-- README の機能説明は古い。挙動の根拠はコード。
+- バージョン表記が不一致（manifest `3.0`、ログ `v2.7`、popup `2.4`）。manifest が正。
+- テンプレートの `alias`（別名）は `content` と同じ部品配列（古いデータは文字列）。文字列扱いすると `[object Object]` になる。
+- README は古い。挙動の根拠はコード。

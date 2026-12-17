@@ -79,3 +79,26 @@ test("buildButtonLayout: 空白だけのグループ名はグループ扱いし�
   const layout = UI.buildButtonLayout([{ ...t("a", { group: "  " }), index: 0 }]);
   assert.equal(layout[0].type, "template");
 });
+
+test("groupPreview は 1 件目のテンプレートの最初のスタンプを返す", () => {
+  const { UI } = require("../youtube_chat-helper/inject.js");
+  const stamp = { alt: ":a:", src: "https://example.com/a.png" };
+  assert.deepEqual(UI.groupPreview({ members: [{ content: ["前", stamp, { alt: ":b:", src: "b" }] }, { content: ["x"] }] }), { image: stamp });
+});
+
+test("groupPreview はスタンプが無ければ別名か文字列の先頭を返す", () => {
+  const { UI } = require("../youtube_chat-helper/inject.js");
+  assert.deepEqual(UI.groupPreview({ members: [{ content: ["こんにちは"], alias: "挨" }] }), { text: "挨" });
+  assert.deepEqual(UI.groupPreview({ members: [{ content: ["おはようございます"] }] }), { text: "おはよう…" });
+  assert.deepEqual(UI.groupPreview({ members: [{ content: ["草"] }] }), { text: "草" });
+});
+
+test("groupPreview は別名（文字とスタンプの配列）を見本に使う", () => {
+  const { UI } = require("../youtube_chat-helper/inject.js");
+  const aliasStamp = { alt: ":alias:", src: "https://example.com/alias.png" };
+  const contentStamp = { alt: ":c:", src: "https://example.com/c.png" };
+  assert.deepEqual(UI.groupPreview({ members: [{ content: [contentStamp], alias: [aliasStamp] }] }), { image: aliasStamp });
+  assert.deepEqual(UI.groupPreview({ members: [{ content: [contentStamp], alias: ["あいさつ"] }] }), { text: "あいさつ" });
+  // 古いデータの文字列の別名
+  assert.deepEqual(UI.groupPreview({ members: [{ content: [contentStamp], alias: "おつかれさま" }] }), { text: "おつかれ…" });
+});
