@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>YouTube Chat Helper - 書き出し・読み込み</title>
+    <style>
+        body {
+            max-width: 560px;
+            margin: 32px auto;
+            padding: 0 16px;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            font-size: 14px;
+            color: #222;
+            line-height: 1.6;
+        }
+        h1 { font-size: 20px; margin: 0 0 4px; }
+        h2 { font-size: 16px; margin: 0 0 8px; }
+        .lead { color: #666; margin: 0 0 24px; font-size: 13px; }
+        section {
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+        p { margin: 0 0 12px; }
+        button {
+            font: inherit;
+            padding: 6px 16px;
+            border: 1px solid #1976d2;
+            border-radius: 6px;
+            background: #1976d2;
+            color: #fff;
+            cursor: pointer;
+        }
+        button:disabled { opacity: 0.5; cursor: default; }
+        button.secondary { background: #fff; color: #1976d2; }
+        .preview {
+            background: #f5f5f5;
+            border-radius: 6px;
+            padding: 8px 12px;
+            margin: 12px 0;
+            font-size: 13px;
+        }
+        .options label { display: block; margin: 4px 0; cursor: pointer; }
+        .options .note { color: #666; font-size: 12px; margin-left: 24px; }
+        .actions { margin-top: 12px; display: flex; gap: 8px; }
+        .message { margin-top: 12px; padding: 8px 12px; border-radius: 6px; font-size: 13px; }
+        .message.ok { background: #e8f5e9; color: #1b5e20; }
+        .message.error { background: #ffebee; color: #b71c1c; }
+        [hidden] { display: none !important; }
+    </style>
+</head>
+<body>
+    <h1>書き出し・読み込み</h1>
+    <p class="lead">テンプレートと設定をファイルにして、別のブラウザやパソコンへ引き継ぎます。テンプレートは YouTube のページ側に保存されているため、YouTube のタブを 1 つ開いた状態で使ってください。</p>
+
+    <section>
+        <h2>書き出す</h2>
+        <p>いまのテンプレート（グローバル・チャンネル別・グループ）と設定を JSON ファイルに保存します。</p>
+        <button id="export-btn">書き出す</button>
+        <div id="export-message" class="message" hidden></div>
+    </section>
+
+    <section>
+        <h2>読み込む</h2>
+        <p>書き出したファイルを選んでください。読み込む前に中身を確認できます。</p>
+        <input type="file" id="import-file" accept=".json,application/json">
+        <div id="import-preview" hidden>
+            <div class="preview" id="import-summary"></div>
+            <div class="options">
+                <label><input type="radio" name="mode" value="merge" checked> 追加する（同じ内容のテンプレートは飛ばす）</label>
+                <label><input type="radio" name="mode" value="replace"> 置き換える（いまのテンプレートはすべて消える）</label>
+                <label id="settings-option"><input type="checkbox" id="import-settings" checked> 設定も読み込む</label>
+                <div class="note" id="settings-note"></div>
+            </div>
+            <div class="actions">
+                <button id="import-btn">読み込む</button>
+                <button id="import-cancel" class="secondary">やめる</button>
+            </div>
+        </div>
+        <div id="import-message" class="message" hidden></div>
+    </section>
+
+    <script src="transfer.js"></script>
+    <script src="data.js"></script>
+</body>
+</html>

@@ -69,6 +69,11 @@ function saveSettings() {
 document.addEventListener("DOMContentLoaded", () => {
     loadSettings();
 
+    // ポップアップ内でファイルを選ぶと、ダイアログが開いた時点でポップアップが閉じる環境があるので別タブで開く
+    document.getElementById("open-transfer").addEventListener("click", () => {
+        chrome.runtime.openOptionsPage();
+    });
+
     document.getElementById("ccppp-toggle").addEventListener("change", saveSettings);
     document.getElementById("autoload-toggle").addEventListener("change", saveSettings);
     document.getElementById("hide-emoji-titles-toggle").addEventListener("change", saveSettings);

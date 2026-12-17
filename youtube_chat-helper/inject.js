@@ -1012,6 +1012,8 @@ const UI = {
 
     const channelInfo = Utils.getChannelInfo();
     const templates = Storage.getTemplatesForChannel(channelInfo?.name);
+    // どの内容で描いたかを文書に残す（listenForDataChanges が同じ内容の再描画を飛ばすため）
+    iframe.contentDocument.__chatHelperRenderedData = localStorage.getItem(STORAGE_KEY);
 
     // 再描画で開いていたグループは閉じる（中身の index が変わりうるため）
     this.closeGroupPopover(iframe.contentDocument);
@@ -2574,6 +2576,8 @@ const ChatHelper = {
   init() {
     console.log("YouTube Chat Helper v2.7 を初期化中...");
 
+    this.listenForDataChanges();
+
     // iframe内で実行されているかチェック
     const isInIframe = window.self !== window.top;
     const isYouTubeChatIframe = window.location.href.includes("youtube.com/live_chat");
@@ -2603,6 +2607,23 @@ const ChatHelper = {
       if (newSettings.ccpppEnabled && UI.currentIframe) {
         CCPPP.init(UI.currentIframe);
       }
+    });
+  },
+
+  // テンプレートが外から書き換えられたら（書き出し・読み込みページ、別タブ）ボタン列を作り直す。
+  // 同じ文書での書き込みは content.js の chatHelperDataChanged、別の文書（チャット iframe・別タブ）は storage イベントで届く
+  listenForDataChanges() {
+    const rerender = () => {
+      if (UI.currentIframe?.contentDocument) UI.setupChatButtons(UI.currentIframe);
+    };
+    window.addEventListener("chatHelperDataChanged", rerender);
+    window.addEventListener("storage", (e) => {
+      if (e.key !== STORAGE_KEY && e.key !== null) return;
+      // チャット iframe 自身のボタン操作で保存した直後は、もう同じ内容で描かれている。
+      // 作り直すと開き直したグループのポップオーバーが閉じるので飛ばす
+      const doc = UI.currentIframe?.contentDocument;
+      if (doc && doc.__chatHelperRenderedData === e.newValue) return;
+      rerender();
     });
   },
 

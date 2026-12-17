@@ -64,3 +64,26 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
         notifySettingsChange(newSettings);
     }
 });
+
+// 書き出し・読み込みページ（data.html）からの依頼。テンプレートはページ側 localStorage にあり、
+// content script は同じオリジンの localStorage を読み書きできる。最上位フレームだけが応答する
+const TEMPLATES_KEY = "chatData";
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (window !== window.top) return;
+    if (message?.type === "chatHelper:getTemplates") {
+        try {
+            sendResponse({ ok: true, raw: localStorage.getItem(TEMPLATES_KEY) });
+        } catch (e) {
+            sendResponse({ ok: false, error: String(e) });
+        }
+    } else if (message?.type === "chatHelper:setTemplates") {
+        try {
+            localStorage.setItem(TEMPLATES_KEY, JSON.stringify(message.chatData));
+            // 書いた文書自身には storage イベントが来ないので、ページの inject.js へ知らせる
+            window.dispatchEvent(new CustomEvent("chatHelperDataChanged"));
+            sendResponse({ ok: true });
+        } catch (e) {
+            sendResponse({ ok: false, error: String(e) });
+        }
+    }
+});
