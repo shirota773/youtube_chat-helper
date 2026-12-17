@@ -30,23 +30,42 @@ const Utils = {
     const isYouTubeChatIframe = window.location.href.includes("youtube.com/live_chat");
 
     if (isInIframe && isYouTubeChatIframe) {
-      // YouTubeチャット内のチャンネル情報を取得
-      // 方法1: チャンネル名の要素から取得
-      let channelElement = this.safeQuerySelector(
-        document,
-        "yt-live-chat-header-renderer #channel-name a, " +
-        "yt-live-chat-header-renderer yt-formatted-string a, " +
-        "#author-name a"
-      );
-
-      if (channelElement) {
+      // 埋め込み iframe の URL は live_chat?continuation=... で v= を持たず、ヘッダーにもチャンネル名が無い。
+      // 方法1: 親が YouTube の視聴ページ（同一オリジン）なら、視聴ページ側の経路と同じ要素を読む。
+      //        保存データのキー（チャンネル表示名）を視聴ページ側の経路とそろえるため最優先にする
+      let parentDocument = null;
+      try {
+        parentDocument = window.parent.document;
+      } catch (e) {
+        // Holodex 等クロスオリジンの親は読めない
+      }
+      const parentChannel = this.safeQuerySelector(parentDocument, "ytd-channel-name#channel-name yt-formatted-string#text a");
+      if (parentChannel) {
         return {
-          name: channelElement.innerText.trim(),
-          href: channelElement.href
+          name: parentChannel.innerText.trim(),
+          href: parentChannel.href
         };
       }
 
-      // 方法2: URLから動画IDを取得してチャンネル識別
+      // 方法2: チャットデータのピッカーにある、チャンネル独自スタンプのカテゴリ名（= チャンネル名）
+      const renderer = this.safeQuerySelector(document, "yt-live-chat-renderer");
+      const fromChatData = renderer && this.channelFromChatData(renderer.data || renderer.__data);
+      if (fromChatData) return fromChatData;
+
+      // 方法3: チャットのヘッダー（旧レイアウト）
+      const headerChannel = this.safeQuerySelector(
+        document,
+        "yt-live-chat-header-renderer #channel-name a, " +
+        "yt-live-chat-header-renderer yt-formatted-string a"
+      );
+      if (headerChannel) {
+        return {
+          name: headerChannel.innerText.trim(),
+          href: headerChannel.href
+        };
+      }
+
+      // 方法4: URLから動画IDを取得してチャンネル識別
       const urlParams = new URLSearchParams(window.location.search);
       const videoId = urlParams.get('v');
       if (videoId) {
@@ -96,6 +115,35 @@ const Utils = {
       }
     }
 
+    return null;
+  },
+
+  /**
+   * ライブチャットのデータ（yt-live-chat-renderer の data）から、チャンネル独自スタンプの
+   * ピッカーカテゴリ（CATEGORY_TYPE_CUSTOM）を探し、その名前をチャンネル名として返す。
+   * 独自スタンプの無いチャンネルや未ログイン（actionPanel 無し）では null。
+   * @param {object|null} chatData
+   * @returns {{ name: string, href: string } | null}
+   */
+  channelFromChatData(chatData) {
+    const pickers = chatData?.actionPanel?.liveChatMessageInputRenderer?.pickers;
+    if (!Array.isArray(pickers)) return null;
+
+    for (const picker of pickers) {
+      const categories = picker?.emojiPickerRenderer?.categories;
+      if (!Array.isArray(categories)) continue;
+      for (const category of categories) {
+        const c = category?.emojiPickerCategoryRenderer;
+        if (!c || c.categoryType !== "CATEGORY_TYPE_CUSTOM") continue;
+        const title = c.title?.simpleText || (c.title?.runs || []).map(r => r.text).join("");
+        if (!title || !title.trim()) continue;
+        const channelId = (String(c.categoryId || "").match(/UC[\w-]{22}/) || [])[0];
+        return {
+          name: title.trim(),
+          href: channelId ? `https://www.youtube.com/channel/${channelId}` : ""
+        };
+      }
+    }
     return null;
   },
 
@@ -266,7 +314,7 @@ const Storage = {
   },
 
   // テンプレートをグローバル⇔ローカルに移動
-  moveTemplate(fromChannel, index, toGlobal) {
+  moveTemplate(fromChannel, index, toGlobal, targetChannelInfo = null) {
     const data = this.getData();
     let template;
 
@@ -288,7 +336,7 @@ const Storage = {
       if (!data.global) data.global = [];
       data.global.push(template);
     } else {
-      const channelInfo = Utils.getChannelInfo();
+      const channelInfo = targetChannelInfo || Utils.getChannelInfo();
       if (!channelInfo) return false;
 
       let channelIndex = data.channels.findIndex(ch => ch.name === channelInfo.name);
@@ -303,6 +351,57 @@ const Storage = {
       }
     }
 
+    return this.saveData(data);
+  },
+
+  // channelName（GLOBAL_CHANNEL_KEY かチャンネル名）のテンプレート配列。無ければ null
+  templatesOf(data, channelName) {
+    if (channelName === GLOBAL_CHANNEL_KEY) return data.global || null;
+    const channel = data.channels.find(ch => ch.name === channelName);
+    return channel ? channel.data : null;
+  },
+
+  // グループ名を付ける。空文字・空白なら外す。配列の並びは変えない（index 指定の他の操作を壊さないため）
+  setGroup(channelName, index, groupName) {
+    const data = this.getData();
+    const template = (this.templatesOf(data, channelName) || [])[index];
+    if (!template) return false;
+
+    const name = typeof groupName === "string" ? groupName.trim() : "";
+    if (name) {
+      template.group = name;
+    } else {
+      delete template.group;
+    }
+    return this.saveData(data);
+  },
+
+  getGroupNames(channelName) {
+    const templates = this.templatesOf(this.getData(), channelName) || [];
+    const names = [];
+    templates.forEach(t => {
+      const name = typeof t.group === "string" ? t.group.trim() : "";
+      if (name && !names.includes(name)) names.push(name);
+    });
+    return names;
+  },
+
+  renameGroup(channelName, oldName, newName) {
+    const name = typeof newName === "string" ? newName.trim() : "";
+    if (!name) return false;
+    const data = this.getData();
+    (this.templatesOf(data, channelName) || []).forEach(t => {
+      if (t.group === oldName) t.group = name;
+    });
+    return this.saveData(data);
+  },
+
+  // グループを解除する。中のテンプレートはグループ無しで残る
+  ungroup(channelName, groupName) {
+    const data = this.getData();
+    (this.templatesOf(data, channelName) || []).forEach(t => {
+      if (t.group === groupName) delete t.group;
+    });
     return this.saveData(data);
   },
 
@@ -388,6 +487,110 @@ const Storage = {
     }
 
     return result;
+  }
+};
+
+// スタンプ照合: テンプレートの部品を、入力欄の insertText に渡す 1 本の文字列へ組み立てる。
+// insertText は文字列中の ":shortcut:" をスタンプ画像（送信時は emojiId）に変換するので、
+// ピッカーに描画されていないスタンプも入れられる。部品ごとに insertText を呼ぶと、
+// 入力欄にフォーカスが無いとき順序が逆になるため、必ず 1 回で渡す。
+const EmojiResolver = {
+  /**
+   * そのチャットで使えるスタンプ一覧（Unicode 絵文字を含む）を読む。読めなければ null。
+   * @param {Document} doc
+   * @returns {Array<object>|null}
+   */
+  readCatalog(doc) {
+    try {
+      const input = doc.querySelector("yt-live-chat-text-input-field-renderer#input");
+      const fromManager = input && input.emojiManager && input.emojiManager.emojis;
+      if (Array.isArray(fromManager) && fromManager.length > 0) return fromManager;
+
+      const renderer = doc.querySelector("yt-live-chat-renderer");
+      const data = renderer && (renderer.__data || renderer.data);
+      const fromData = data && data.emojis;
+      if (Array.isArray(fromData) && fromData.length > 0) return fromData;
+    } catch (e) {
+      // YouTube 内部構造の変化。呼び出し側が旧方式へ切り替える
+    }
+    return null;
+  },
+
+  /**
+   * @param {Array<object>} catalog
+   * @returns {{ byId: Map<string, object>, byName: Map<string, object> }}
+   */
+  buildIndex(catalog) {
+    const byId = new Map();
+    const byName = new Map();
+    const addName = (name, entry) => {
+      if (typeof name !== "string" || !name) return;
+      const key = this.normalizeName(name);
+      if (key && !byName.has(key)) byName.set(key, entry);
+    };
+    for (const entry of catalog) {
+      if (!entry || typeof entry !== "object" || !entry.emojiId) continue;
+      byId.set(entry.emojiId, entry);
+      const a11y = entry.image && entry.image.accessibility && entry.image.accessibility.accessibilityData;
+      addName(a11y && a11y.label, entry);
+      (Array.isArray(entry.shortcuts) ? entry.shortcuts : []).forEach(s => addName(s, entry));
+    }
+    return { byId, byName };
+  },
+
+  /** ":Name:" / "name" を同じキーにそろえる */
+  normalizeName(name) {
+    return name.trim().replace(/^:/, "").replace(/:$/, "").toLowerCase();
+  },
+
+  isUnicodeEmoji(text) {
+    return typeof text === "string" && /\p{Extended_Pictographic}/u.test(text);
+  },
+
+  /**
+   * @param {{ alt: string, emojiId?: string }} part
+   * @param {{ byId: Map<string, object>, byName: Map<string, object> }} index
+   * @returns {{ token: string } | { skip: "locked" | "missing" }}
+   */
+  resolvePart(part, index) {
+    const alt = typeof part.alt === "string" ? part.alt : "";
+    const entry =
+      (part.emojiId && index.byId.get(part.emojiId)) ||
+      index.byId.get(alt) ||
+      (alt && index.byName.get(this.normalizeName(alt))) ||
+      null;
+
+    if (!entry) {
+      return this.isUnicodeEmoji(alt) ? { token: alt } : { skip: "missing" };
+    }
+    if (entry.isLocked === true) return { skip: "locked" };
+    if (!entry.isCustomEmoji) return { token: entry.emojiId };
+    const shortcut = Array.isArray(entry.shortcuts) ? entry.shortcuts[0] : "";
+    return shortcut ? { token: shortcut } : { skip: "missing" };
+  },
+
+  /**
+   * @param {Array<string | { alt: string, src?: string, emojiId?: string }>} content
+   * @param {{ byId: Map<string, object>, byName: Map<string, object> }} index
+   * @returns {{ text: string, skipped: Array<{ name: string, reason: "locked" | "missing" }> }}
+   */
+  buildInsertion(content, index) {
+    let text = "";
+    const skipped = [];
+    for (const part of Array.isArray(content) ? content : []) {
+      if (typeof part === "string") {
+        text += part;
+        continue;
+      }
+      if (!part || typeof part !== "object") continue;
+      const result = this.resolvePart(part, index);
+      if ("token" in result) {
+        text += result.token;
+      } else {
+        skipped.push({ name: part.alt || part.emojiId || "?", reason: result.skip });
+      }
+    }
+    return { text, skipped };
   }
 };
 
@@ -667,7 +870,10 @@ const UI = {
         const text = node.textContent.trim();
         if (text) inputData.push(text);
       } else if (node.nodeType === 1 && node.alt) {
-        inputData.push({ alt: node.alt, src: node.src });
+        const part = { alt: node.alt, src: node.src };
+        // カスタムスタンプには YouTube が data-emoji-id を付ける。挿入時の照合キーとして保存する
+        if (node.dataset && node.dataset.emojiId) part.emojiId = node.dataset.emojiId;
+        inputData.push(part);
       }
     });
 
@@ -675,25 +881,69 @@ const UI = {
   },
 
   insertTemplate(data, iframe) {
-    const inputPanel = Utils.safeQuerySelector(iframe.contentDocument, "#input-panel");
-    if (!inputPanel) return;
-
-    const categories = Utils.safeQuerySelector(inputPanel, "tp-yt-iron-pages #categories");
-    const inputField = Utils.safeQuerySelector(inputPanel, "yt-live-chat-text-input-field-renderer#input");
+    const doc = iframe.contentDocument;
+    const inputField = Utils.safeQuerySelector(doc, "yt-live-chat-text-input-field-renderer#input");
 
     if (!inputField) {
       console.warn("入力欄が見つかりません。");
       return;
     }
 
+    const catalog = EmojiResolver.readCatalog(doc);
+    if (!catalog || typeof inputField.insertText !== "function") {
+      this.insertTemplateViaPicker(data, iframe, inputField);
+      return;
+    }
+
+    const { text, skipped } = EmojiResolver.buildInsertion(data, EmojiResolver.buildIndex(catalog));
+    if (text) inputField.insertText(text);
+    this.showSkippedNotice(doc, skipped);
+  },
+
+  // 旧方式: スタンプ一覧が読めないとき（YouTube 内部構造の変化など）だけ使う
+  insertTemplateViaPicker(data, iframe, inputField) {
+    const categories = Utils.safeQuerySelector(iframe.contentDocument, "#input-panel tp-yt-iron-pages #categories");
+    const skipped = [];
+
     data.forEach(item => {
       if (typeof item === "string") {
         inputField.insertText(item);
-      } else if (typeof item === "object" && item.alt && categories) {
-        const button = Utils.safeQuerySelector(categories, `[alt="${item.alt}"]`);
-        if (button) button.click();
+      } else if (typeof item === "object" && item.alt) {
+        const button = categories && Utils.safeQuerySelector(categories, `[alt="${CSS.escape(item.alt)}"]`);
+        if (button) {
+          button.click();
+        } else {
+          skipped.push({ name: item.alt, reason: "missing" });
+        }
       }
     });
+    this.showSkippedNotice(iframe.contentDocument, skipped);
+  },
+
+  showSkippedNotice(doc, skipped) {
+    if (!doc || !skipped || skipped.length === 0) return;
+
+    const locked = skipped.filter(s => s.reason === "locked").map(s => s.name);
+    const missing = skipped.filter(s => s.reason === "missing").map(s => s.name);
+    const lines = [];
+    if (locked.length) lines.push(`メンバー限定のため飛ばしました: ${locked.join(", ")}`);
+    if (missing.length) lines.push(`このチャットでは使えないため飛ばしました: ${missing.join(", ")}`);
+
+    const wrapper = doc.querySelector("#chat-helper-buttons");
+    let notice = doc.querySelector("#chat-helper-skip-notice");
+    if (!notice) {
+      notice = doc.createElement("div");
+      notice.id = "chat-helper-skip-notice";
+      notice.setAttribute("role", "status");
+      if (wrapper) {
+        wrapper.insertAdjacentElement("afterend", notice);
+      } else {
+        doc.body.appendChild(notice);
+      }
+    }
+    notice.textContent = lines.join("\n");
+    clearTimeout(this.skipNoticeTimer);
+    this.skipNoticeTimer = setTimeout(() => notice.remove(), 5000);
   },
 
   createButton(id, caption, handler, className = "") {
@@ -750,7 +1000,9 @@ const UI = {
       iframe.contentDocument,
       "#chat-messages #input-panel #container > #top"
     );
-    if (!chatContainer) return;
+    // #top が無いのは入力欄が出ていない状態（メンバー限定モード等）。ボタンは付けずに戻る。
+    // 視聴ページ側の経路は DOM 変化のたびに再試行するので、入力欄が出れば付く
+    if (!chatContainer || !chatContainerTop) return;
 
     const existingWrapper = Utils.safeQuerySelector(iframe.contentDocument, "#chat-helper-buttons");
     if (existingWrapper) existingWrapper.remove();
@@ -761,16 +1013,21 @@ const UI = {
     const channelInfo = Utils.getChannelInfo();
     const templates = Storage.getTemplatesForChannel(channelInfo?.name);
 
-    // グローバルテンプレートボタン
-    templates.global.forEach((entry, idx) => {
-      const btn = this.createTemplateButton(entry, idx, GLOBAL_CHANNEL_KEY, iframe, true);
-      buttonWrapper.appendChild(btn);
-    });
+    // 再描画で開いていたグループは閉じる（中身の index が変わりうるため）
+    this.closeGroupPopover(iframe.contentDocument);
 
-    // チャンネル別テンプレートボタン
-    templates.channel.forEach((entry, idx) => {
-      const btn = this.createTemplateButton(entry, idx, channelInfo.name, iframe, false);
-      buttonWrapper.appendChild(btn);
+    // グローバル → チャンネル別の順。同じグループのテンプレートは 1 つのグループボタンにまとめる
+    const scopes = [
+      { entries: templates.global, channelName: GLOBAL_CHANNEL_KEY, isGlobal: true },
+      { entries: templates.channel, channelName: channelInfo?.name, isGlobal: false }
+    ];
+    scopes.forEach(({ entries, channelName, isGlobal }) => {
+      this.buildButtonLayout(entries).forEach(item => {
+        const btn = item.type === "group"
+          ? this.createGroupButton(item, channelName, iframe, isGlobal)
+          : this.createTemplateButton(item.entry, item.entry.index, channelName, iframe, isGlobal);
+        buttonWrapper.appendChild(btn);
+      });
     });
 
     // 保存ボタン（チャンネル用）
@@ -791,6 +1048,144 @@ const UI = {
 
     // 送信ボタンクリック時にフォーカスを維持する設定
     this.setupFocusKeeper(iframe);
+  },
+
+  /**
+   * ボタン列の並びを作る。グループ名を持つテンプレートは、そのグループの最初のメンバーの位置に
+   * グループ 1 つとしてまとめる。メンバーは保存配列での index を保つ。
+   * @param {Array<object>} entries getTemplatesForChannel の要素（index 付き）
+   * @returns {Array<{ type: "template", entry: object } | { type: "group", name: string, members: Array<object> }>}
+   */
+  buildButtonLayout(entries) {
+    const layout = [];
+    const groups = new Map();
+    (entries || []).forEach(entry => {
+      const name = typeof entry.group === "string" ? entry.group.trim() : "";
+      if (!name) {
+        layout.push({ type: "template", entry });
+        return;
+      }
+      if (!groups.has(name)) {
+        const group = { type: "group", name, members: [] };
+        groups.set(name, group);
+        layout.push(group);
+      }
+      groups.get(name).members.push(entry);
+    });
+    return layout;
+  },
+
+  createGroupButton(group, channelName, iframe, isGlobal) {
+    const doc = iframe.contentDocument;
+    const btn = doc.createElement("button");
+    btn.className = isGlobal ? "group-btn global" : "group-btn";
+    btn.dataset.groupName = group.name;
+    btn.dataset.isGlobal = isGlobal;
+    btn.setAttribute("aria-expanded", "false");
+    btn.title = `${group.name}（${group.members.length} 件）`;
+
+    const label = doc.createElement("span");
+    label.className = "group-label";
+    label.textContent = group.name;
+    const count = doc.createElement("span");
+    count.className = "group-count";
+    count.textContent = String(group.members.length);
+    btn.append(label, count);
+
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const isOpen = btn.getAttribute("aria-expanded") === "true";
+      this.closeGroupPopover(doc);
+      if (!isOpen) this.openGroupPopover(btn, group, channelName, iframe, isGlobal);
+    });
+
+    btn.oncontextmenu = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.showGroupContextMenu(event, group.name, channelName, iframe);
+      return false;
+    };
+
+    return btn;
+  },
+
+  openGroupPopover(groupBtn, group, channelName, iframe, isGlobal) {
+    const doc = iframe.contentDocument;
+    const wrapper = doc.querySelector("#chat-helper-buttons");
+    if (!wrapper) return;
+
+    const popover = doc.createElement("div");
+    popover.id = "chat-helper-group-popover";
+    popover.className = isGlobal ? "global" : "";
+    popover.setAttribute("role", "group");
+    popover.setAttribute("aria-label", group.name);
+
+    const title = doc.createElement("div");
+    title.className = "group-popover-title";
+    title.textContent = group.name;
+    popover.appendChild(title);
+
+    const list = doc.createElement("div");
+    list.className = "group-popover-list";
+    group.members.forEach(entry => {
+      const btn = this.createTemplateButton(entry, entry.index, channelName, iframe, isGlobal);
+      // 入れたら閉じる（insertTemplate は createButton の click で先に走る）
+      btn.addEventListener("click", () => this.closeGroupPopover(doc));
+      list.appendChild(btn);
+    });
+    popover.appendChild(list);
+
+    // body 直下に置く。ボタン列（z-index: 1）の中に置くと、入力欄（#top, z-index: 200）の下に潜る
+    doc.body.appendChild(popover);
+    this.bindDragAndDrop(popover, iframe);
+    groupBtn.setAttribute("aria-expanded", "true");
+    this.positionGroupPopover(popover, groupBtn, wrapper, iframe);
+
+    // 外側クリックで閉じる。グループボタン自身のクリックは上の handler が開閉する
+    const onOutside = (e) => {
+      if (popover.contains(e.target) || groupBtn.contains(e.target)) return;
+      if (doc.querySelector("#chat-helper-context-menu, #chat-helper-group-dialog")) return;
+      this.closeGroupPopover(doc);
+    };
+    this.groupPopoverOutsideHandler = onOutside;
+    doc.addEventListener("mousedown", onOutside, true);
+  },
+
+  // 下向きに開く。下に収まらず上の方が広いときだけ上向きにする（入力欄を上に置く使い方が前提）
+  positionGroupPopover(popover, groupBtn, wrapper, iframe) {
+    const viewportHeight = iframe.contentWindow.innerHeight;
+    const wrapperRect = wrapper.getBoundingClientRect();
+    const btnRect = groupBtn.getBoundingClientRect();
+    const gap = 4;
+
+    popover.style.left = `${wrapperRect.left}px`;
+    popover.style.width = `${wrapperRect.width}px`;
+
+    const spaceBelow = viewportHeight - btnRect.bottom - gap;
+    const spaceAbove = btnRect.top - gap;
+    const height = popover.getBoundingClientRect().height;
+    const openUp = height > spaceBelow && spaceAbove > spaceBelow;
+
+    if (openUp) {
+      popover.style.bottom = `${viewportHeight - btnRect.top + gap}px`;
+      popover.style.maxHeight = `${Math.max(spaceAbove, 80)}px`;
+    } else {
+      popover.style.top = `${btnRect.bottom + gap}px`;
+      popover.style.maxHeight = `${Math.max(spaceBelow, 80)}px`;
+    }
+    popover.dataset.direction = openUp ? "up" : "down";
+  },
+
+  closeGroupPopover(doc) {
+    if (!doc) return;
+    const popover = doc.querySelector("#chat-helper-group-popover");
+    if (popover) popover.remove();
+    doc.querySelectorAll("#chat-helper-buttons .group-btn[aria-expanded='true']")
+      .forEach(btn => btn.setAttribute("aria-expanded", "false"));
+    if (this.groupPopoverOutsideHandler) {
+      doc.removeEventListener("mousedown", this.groupPopoverOutsideHandler, true);
+      this.groupPopoverOutsideHandler = null;
+    }
   },
 
   setupFocusKeeper(iframe) {
@@ -887,67 +1282,75 @@ const UI = {
     return btn;
   },
 
+  // ドラッグで並べ替える。ドロップ先テンプレートの位置（保存配列の index）へ移す。
+  // グループで一部のボタンが隠れていても位置がずれないよう、画面上の並び順は使わない。
+  // 要素ごとではなくコンテナ（ボタン列・グループのポップオーバー）でまとめて受ける。
+  // ドラッグ中のボタンは UI 側に持つので、ポップオーバーとボタン列の間でも並べ替えられる
   setupButtonDragAndDrop(iframe) {
     const wrapper = Utils.safeQuerySelector(iframe.contentDocument, "#chat-helper-buttons");
-    if (!wrapper) return;
+    if (wrapper) this.bindDragAndDrop(wrapper, iframe);
+  },
 
-    let draggedBtn = null;
+  bindDragAndDrop(container, iframe) {
+    const doc = iframe.contentDocument;
+    const wrapper = container;
+    const dragged = () => this.draggedTemplateBtn;
+    const targetOf = (e) => {
+      const btn = e.target.closest && e.target.closest("button.draggable");
+      const draggedBtn = dragged();
+      if (!btn || !draggedBtn || btn === draggedBtn) return null;
+      // 同じ範囲（グローバル／チャンネル別）のみ並べ替え可能
+      return btn.dataset.isGlobal === draggedBtn.dataset.isGlobal ? btn : null;
+    };
+    const clearMarks = () => doc.querySelectorAll(".drop-before, .drop-after")
+      .forEach(el => el.classList.remove("drop-before", "drop-after"));
 
-    wrapper.querySelectorAll("button.draggable").forEach(btn => {
-      btn.addEventListener("dragstart", (e) => {
-        draggedBtn = btn;
-        btn.classList.add("dragging");
-        e.dataTransfer.effectAllowed = "move";
-        // ドラッグ中のカーソルを設定
-        if (iframe.contentDocument?.body) {
-          iframe.contentDocument.body.style.cursor = "grabbing";
+    wrapper.addEventListener("dragstart", (e) => {
+      const btn = e.target.closest && e.target.closest("button.draggable");
+      if (!btn) return;
+      this.draggedTemplateBtn = btn;
+      btn.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      if (doc.body) doc.body.style.cursor = "grabbing";
+    });
+
+    wrapper.addEventListener("dragend", () => {
+      if (dragged()) dragged().classList.remove("dragging");
+      this.draggedTemplateBtn = null;
+      clearMarks();
+      if (doc.body) doc.body.style.cursor = "";
+    });
+
+    wrapper.addEventListener("dragover", (e) => {
+      const target = targetOf(e);
+      if (!target) return;
+      e.preventDefault();
+      clearMarks();
+      const before = Number(dragged().dataset.index) > Number(target.dataset.index);
+      target.classList.add(before ? "drop-before" : "drop-after");
+    });
+
+    wrapper.addEventListener("drop", (e) => {
+      const target = targetOf(e);
+      if (!target) return;
+      e.preventDefault();
+      clearMarks();
+
+      const draggedBtn = dragged();
+      const channelName = draggedBtn.dataset.channelName;
+      const oldIndex = Number(draggedBtn.dataset.index);
+      const newIndex = Number(target.dataset.index);
+      if (oldIndex !== newIndex && Number.isInteger(newIndex)) {
+        // ポップオーバー内で並べ替えたら、再描画のあと同じグループを開き直す
+        const reopenGroup = container.id === "chat-helper-group-popover" ? container.getAttribute("aria-label") : null;
+        Storage.reorderTemplate(channelName, oldIndex, newIndex);
+        this.setupChatButtons(iframe);
+        if (reopenGroup) {
+          const groupBtn = Array.from(doc.querySelectorAll("#chat-helper-buttons .group-btn"))
+            .find(b => b.dataset.groupName === reopenGroup && b.dataset.isGlobal === draggedBtn.dataset.isGlobal);
+          if (groupBtn) groupBtn.click();
         }
-      });
-
-      btn.addEventListener("dragend", () => {
-        btn.classList.remove("dragging");
-        draggedBtn = null;
-        // カーソルを元に戻す
-        if (iframe.contentDocument?.body) {
-          iframe.contentDocument.body.style.cursor = "";
-        }
-      });
-
-      btn.addEventListener("dragover", (e) => {
-        e.preventDefault();
-        if (!draggedBtn || draggedBtn === btn) return;
-
-        // 同じカテゴリ（グローバル/ローカル）のみ並び替え可能
-        if (draggedBtn.dataset.isGlobal !== btn.dataset.isGlobal) return;
-
-        const rect = btn.getBoundingClientRect();
-        const midX = rect.left + rect.width / 2;
-
-        if (e.clientX < midX) {
-          wrapper.insertBefore(draggedBtn, btn);
-        } else {
-          wrapper.insertBefore(draggedBtn, btn.nextSibling);
-        }
-      });
-
-      btn.addEventListener("drop", (e) => {
-        e.preventDefault();
-        if (!draggedBtn) return;
-
-        // 新しい順番を保存
-        const channelName = draggedBtn.dataset.channelName;
-        const oldIndex = parseInt(draggedBtn.dataset.index);
-        const isGlobal = draggedBtn.dataset.isGlobal === "true";
-
-        // 同じカテゴリのボタンを取得して新しいインデックスを計算
-        const sameTypeButtons = Array.from(wrapper.querySelectorAll(`button.draggable[data-is-global="${isGlobal}"]`));
-        const newIndex = sameTypeButtons.indexOf(draggedBtn);
-
-        if (oldIndex !== newIndex && newIndex >= 0) {
-          Storage.reorderTemplate(channelName, oldIndex, newIndex);
-          this.setupChatButtons(iframe);
-        }
-      });
+      }
     });
   },
 
@@ -1128,7 +1531,9 @@ const UI = {
 
     const toggleText = isGlobal ? "ローカルに移動" : "グローバルに移動";
     const aliasText = hasAlias ? "もとに戻す" : "別名表示";
-    const menuLabels = ["削除", toggleText, aliasText];
+    const groupName = typeof template.group === "string" ? template.group.trim() : "";
+    const menuLabels = ["削除", toggleText, aliasText, "グループに入れる…"];
+    if (groupName) menuLabels.push(`グループから外す（${groupName}）`);
 
     // DOM APIを使用してメニュー項目を作成（Trusted Types対応）
     menuLabels.forEach(label => {
@@ -1226,6 +1631,31 @@ const UI = {
       }
     });
 
+    // グループに入れる
+    menuItems[3].addEventListener("click", (e) => {
+      e.stopPropagation();
+      menu.remove();
+      this.showGroupNameDialog(event, iframe, {
+        title: "グループに入れる",
+        initial: groupName,
+        choices: Storage.getGroupNames(channelName).filter(name => name !== groupName),
+        onSubmit: (name) => {
+          Storage.setGroup(channelName, index, name);
+          this.setupChatButtons(iframe);
+        }
+      });
+    });
+
+    // グループから外す
+    if (groupName) {
+      menuItems[4].addEventListener("click", (e) => {
+        e.stopPropagation();
+        Storage.setGroup(channelName, index, "");
+        this.setupChatButtons(iframe);
+        menu.remove();
+      });
+    }
+
     // メニュー外クリックで閉じる
     const closeMenu = () => {
       if (iframe.contentDocument.body.contains(menu)) {
@@ -1237,6 +1667,149 @@ const UI = {
       iframe.contentDocument.addEventListener("click", closeMenu, { once: true });
       document.addEventListener("click", closeMenu, { once: true });
     }, 100);
+  },
+
+  // グループボタンの右クリックメニュー: 名前を変更／グループを解除
+  showGroupContextMenu(event, groupName, channelName, iframe) {
+    const doc = iframe?.contentDocument;
+    if (!doc?.body) return;
+    doc.querySelectorAll("#chat-helper-context-menu").forEach(el => el.remove());
+
+    const menu = doc.createElement("div");
+    menu.id = "chat-helper-context-menu";
+    menu.className = "chat-helper-menu";
+
+    const items = [
+      {
+        label: "名前を変更…",
+        run: () => this.showGroupNameDialog(event, iframe, {
+          title: "グループ名を変更",
+          initial: groupName,
+          choices: [],
+          onSubmit: (name) => {
+            Storage.renameGroup(channelName, groupName, name);
+            this.setupChatButtons(iframe);
+          }
+        })
+      },
+      {
+        label: "グループを解除（中身は残す）",
+        run: () => {
+          Storage.ungroup(channelName, groupName);
+          this.setupChatButtons(iframe);
+        }
+      }
+    ];
+    items.forEach(({ label, run }) => {
+      const item = doc.createElement("div");
+      item.className = "menu-item";
+      item.textContent = label;
+      item.addEventListener("click", (e) => {
+        e.stopPropagation();
+        menu.remove();
+        run();
+      });
+      menu.appendChild(item);
+    });
+
+    doc.body.appendChild(menu);
+    this.placeFloating(menu, event.clientX, event.clientY, iframe);
+
+    setTimeout(() => {
+      doc.addEventListener("click", () => menu.remove(), { once: true });
+    }, 100);
+  },
+
+  /**
+   * グループ名の入力ダイアログ。既存グループはボタンで選べ、新しい名前は入力して Enter / OK。
+   * @param {MouseEvent} event 表示位置の基準
+   * @param {object} iframe
+   * @param {{ title: string, initial: string, choices: string[], onSubmit: (name: string) => void }} options
+   */
+  showGroupNameDialog(event, iframe, { title, initial, choices, onSubmit }) {
+    const doc = iframe?.contentDocument;
+    if (!doc?.body) return;
+    doc.querySelectorAll("#chat-helper-group-dialog").forEach(el => el.remove());
+
+    const dialog = doc.createElement("div");
+    dialog.id = "chat-helper-group-dialog";
+    dialog.className = "chat-helper-menu";
+
+    const heading = doc.createElement("div");
+    heading.className = "group-dialog-title";
+    heading.textContent = title;
+    dialog.appendChild(heading);
+
+    const close = () => dialog.remove();
+    const submit = (name) => {
+      const trimmed = (name || "").trim();
+      if (!trimmed) return;
+      close();
+      onSubmit(trimmed);
+    };
+
+    if (choices.length > 0) {
+      const list = doc.createElement("div");
+      list.className = "group-dialog-choices";
+      choices.forEach(name => {
+        const choice = doc.createElement("button");
+        choice.type = "button";
+        choice.textContent = name;
+        choice.addEventListener("click", (e) => {
+          e.stopPropagation();
+          submit(name);
+        });
+        list.appendChild(choice);
+      });
+      dialog.appendChild(list);
+    }
+
+    const input = doc.createElement("input");
+    input.type = "text";
+    input.value = initial || "";
+    input.placeholder = choices.length > 0 ? "新しいグループ名" : "グループ名";
+    // YouTube のショートカットや入力欄に奪われないよう、キー入力はここで止める
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && !e.isComposing) submit(input.value);
+      if (e.key === "Escape") close();
+    });
+    dialog.appendChild(input);
+
+    const actions = doc.createElement("div");
+    actions.className = "group-dialog-actions";
+    const cancel = doc.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "キャンセル";
+    cancel.addEventListener("click", (e) => {
+      e.stopPropagation();
+      close();
+    });
+    const ok = doc.createElement("button");
+    ok.type = "button";
+    ok.className = "primary";
+    ok.textContent = "OK";
+    ok.addEventListener("click", (e) => {
+      e.stopPropagation();
+      submit(input.value);
+    });
+    actions.append(cancel, ok);
+    dialog.appendChild(actions);
+
+    dialog.addEventListener("click", e => e.stopPropagation());
+    doc.body.appendChild(dialog);
+    this.placeFloating(dialog, event.clientX, event.clientY, iframe);
+    input.focus();
+    input.select();
+  },
+
+  // fixed 要素をクリック位置に置き、iframe の表示範囲からはみ出さないよう寄せる
+  placeFloating(el, x, y, iframe) {
+    const vw = iframe.contentWindow.innerWidth;
+    const vh = iframe.contentWindow.innerHeight;
+    const rect = el.getBoundingClientRect();
+    el.style.left = `${Math.max(4, Math.min(x, vw - rect.width - 4))}px`;
+    el.style.top = `${Math.max(4, Math.min(y, vh - rect.height - 4))}px`;
   },
 
   showSettingsUI() {
@@ -1513,6 +2086,16 @@ const UI = {
       const styleTag = document.createElement("style");
       styleTag.id = styleId;
       styleTag.textContent = `
+            #chat-helper-skip-notice {
+                padding: 4px 8px;
+                font-size: 12px;
+                line-height: 1.4;
+                white-space: pre-line;
+                color: #fff;
+                background: rgba(198, 40, 40, 0.9);
+                box-sizing: border-box;
+                width: 100%;
+            }
             #chat-helper-buttons {
                 position: relative;
                 top: 0;
@@ -1529,7 +2112,8 @@ const UI = {
                 box-sizing: border-box;
             }
 
-            #chat-helper-buttons button {
+            #chat-helper-buttons button,
+            #chat-helper-group-popover button {
                 margin: 0;
                 padding: 2px 6px;
                 font-size: 12px;
@@ -1543,7 +2127,8 @@ const UI = {
                 white-space: nowrap;
             }
 
-            #chat-helper-buttons button:hover {
+            #chat-helper-buttons button:hover,
+            #chat-helper-group-popover button:hover {
                 opacity: 0.8;
             }
 
@@ -1551,17 +2136,168 @@ const UI = {
                 cursor: pointer;
             }
 
-            #chat-helper-buttons button.dragging {
+            #chat-helper-buttons button.dragging,
+            #chat-helper-group-popover button.dragging {
                 opacity: 0.5;
                 cursor: grabbing;
             }
 
-            #chat-helper-buttons button.template-btn.global {
+            #chat-helper-buttons button.template-btn.global,
+            #chat-helper-group-popover button.template-btn.global {
                 background-color: #9c27b0;
             }
 
-            #chat-helper-buttons button.template-btn.aliased {
+            #chat-helper-buttons button.template-btn.aliased,
+            #chat-helper-group-popover button.template-btn.aliased {
                 border: 2px solid #ff9800;
+            }
+
+            #chat-helper-buttons button.drop-before,
+            #chat-helper-group-popover button.drop-before {
+                box-shadow: -3px 0 0 #ff9800;
+            }
+
+            #chat-helper-buttons button.drop-after,
+            #chat-helper-group-popover button.drop-after {
+                box-shadow: 3px 0 0 #ff9800;
+            }
+
+            #chat-helper-buttons button.group-btn {
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                background-color: #fff;
+                color: #0073e6;
+                border: 1.5px solid #0073e6;
+            }
+
+            #chat-helper-buttons button.group-btn.global {
+                color: #9c27b0;
+                border-color: #9c27b0;
+            }
+
+            #chat-helper-buttons button.group-btn::before {
+                content: "▸";
+                font-size: 10px;
+            }
+
+            #chat-helper-buttons button.group-btn[aria-expanded="true"]::before {
+                content: "▾";
+            }
+
+            #chat-helper-buttons button.group-btn[aria-expanded="true"] {
+                background-color: #0073e6;
+                color: #fff;
+            }
+
+            #chat-helper-buttons button.group-btn.global[aria-expanded="true"] {
+                background-color: #9c27b0;
+            }
+
+            #chat-helper-buttons .group-count {
+                font-size: 10px;
+                line-height: 1;
+                padding: 2px 5px;
+                border-radius: 8px;
+                background: rgba(0, 0, 0, 0.12);
+            }
+
+            #chat-helper-group-popover {
+                position: fixed;
+                z-index: 10000;
+                box-sizing: border-box;
+                padding: 6px;
+                overflow-y: auto;
+                background: #fff;
+                border: 1.5px solid #0073e6;
+                border-radius: 6px;
+                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+            }
+
+            #chat-helper-group-popover.global {
+                border-color: #9c27b0;
+            }
+
+            #chat-helper-group-popover .group-popover-title {
+                font-size: 11px;
+                color: #555;
+                margin: 0 2px 4px;
+            }
+
+            #chat-helper-group-popover .group-popover-list {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 3px;
+            }
+
+            .chat-helper-menu {
+                position: fixed;
+                z-index: 10001;
+                min-width: 160px;
+                background: #fff;
+                color: #222;
+                border: 1px solid #ccc;
+                border-radius: 4px;
+                box-shadow: 2px 2px 10px rgba(0, 0, 0, 0.3);
+                font-size: 14px;
+            }
+
+            .chat-helper-menu .menu-item {
+                padding: 8px 12px;
+                cursor: pointer;
+            }
+
+            .chat-helper-menu .menu-item:hover {
+                background: #f0f0f0;
+            }
+
+            #chat-helper-group-dialog {
+                padding: 10px;
+                width: 240px;
+            }
+
+            #chat-helper-group-dialog .group-dialog-title {
+                font-weight: bold;
+                margin-bottom: 8px;
+            }
+
+            #chat-helper-group-dialog .group-dialog-choices {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 4px;
+                margin-bottom: 8px;
+            }
+
+            #chat-helper-group-dialog button {
+                padding: 4px 10px;
+                font-size: 12px;
+                border: 1px solid #ccc;
+                border-radius: 12px;
+                background: #f5f5f5;
+                color: #222;
+                cursor: pointer;
+            }
+
+            #chat-helper-group-dialog input {
+                width: 100%;
+                box-sizing: border-box;
+                padding: 6px;
+                margin-bottom: 8px;
+                font-size: 13px;
+                border: 1px solid #ccc;
+                border-radius: 3px;
+            }
+
+            #chat-helper-group-dialog .group-dialog-actions {
+                display: flex;
+                justify-content: flex-end;
+                gap: 6px;
+            }
+
+            #chat-helper-group-dialog button.primary {
+                background: #0073e6;
+                border-color: #0073e6;
+                color: #fff;
             }
 
             #chat-helper-buttons button.save-btn {
@@ -1578,7 +2314,8 @@ const UI = {
                 z-index: 200;
             }
 
-            #chat-helper-buttons img {
+            #chat-helper-buttons img,
+            #chat-helper-group-popover img {
                 --img-size: 15px;
                 height: var(--img-size);
                 width: var(--img-size);
@@ -2087,8 +2824,10 @@ const ChatHelper = {
   }
 };
 
-// 初期化
-if (document.readyState === "loading") {
+// 初期化（Node から読み込んだときはテスト用に公開するだけ。ESM の export はクラシックスクリプトを壊すので使わない）
+if (typeof window === "undefined") {
+  module.exports = { EmojiResolver, Utils, Storage, UI };
+} else if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", () => ChatHelper.init());
 } else {
   ChatHelper.init();
