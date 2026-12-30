@@ -11,8 +11,8 @@ YouTube ライブチャット（本体と Holodex 埋め込み）の入力欄下
 ```bash
 # 構文チェック
 for f in youtube_chat-helper/*.js; do node --check "$f"; done
-# 単体テスト（node 組み込みのランナー。依存なし）
-node --test test/
+# 単体テスト（node 組み込みのランナー。依存なし）。フォルダを渡す `node --test test/` は Node 25 で失敗する
+node --test
 ```
 
 - テストは `inject.js` 末尾の `typeof window === "undefined"` ガードで公開したモジュールと `transfer.js` を `require` する。DOM 部分は実機で確かめる。
